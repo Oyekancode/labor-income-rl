@@ -1,0 +1,338 @@
+\documentclass[11pt]{article}
+\usepackage[margin=1in]{geometry}
+\usepackage{amsmath,amssymb,amsthm,mathtools}
+\usepackage{graphicx,booktabs,multirow}
+\usepackage[numbers,sort&compress]{natbib}
+\usepackage[ruled,vlined,linesnumbered]{algorithm2e}
+\usepackage{xcolor}
+\usepackage[colorlinks=true,linkcolor=blue!50!black,citecolor=blue!50!black,urlcolor=blue!50!black]{hyperref}
+\usepackage[capitalise]{cleveref}
+
+\newtheorem{proposition}{Proposition}
+\newtheorem{lemma}{Lemma}
+\theoremstyle{remark}
+\newtheorem{remark}{Remark}
+
+\newcommand{\E}{\mathbb{E}}
+\newcommand{\R}{\mathbb{R}}
+\newcommand{\dd}{\mathrm{d}}
+\newcommand{\thM}{\theta_{\mathrm M}}
+
+\input{results/numbers.tex}
+
+\title{Q-Learning for Life-Cycle Consumption and Investment\\ with Unspanned Labor Income:\\ A Benchmark Against Dynamic Programming}
+\author{Oluwadamilola Adeniyi Oyekan\\ \small The University of Texas at Dallas\\ \small\texttt{oyekan.oa@gmail.com}}
+\date{This version: September 2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+We study how well model-free reinforcement learning recovers optimal consumption and portfolio rules for an investor who receives stochastic labor income that cannot be hedged in the financial market and who faces borrowing and short-sale constraints. This problem has no closed-form solution, which makes it a natural test case between the classical Merton problem, where closed forms exist, and realistic household-finance problems. Using the scale invariance of CRRA preferences, we reduce the problem to a single state variable, the wealth-to-income ratio, and compute a high-accuracy dynamic-programming (DP) reference solution. The reference is validated against the continuous-time Merton solution and, in the limit of deterministic income, against the human-capital closed form. We then compare five sample-based learners against this reference: tabular Q-learning with exploring starts (with ages sampled uniformly or in a backward sweep), its episodic $\epsilon$-greedy version, and two post-decision-state Q-learning schemes that exploit the known one-period utility. Performance is measured as the consumption-equivalent welfare loss relative to the DP policy. In the baseline calibration, vanilla tabular Q-learning with uniformly sampled ages still loses \QLUbest\ after \QLUsamples\ simulated transitions. Sweeping backward over ages brings tabular learning to \QLBbest. The post-decision learner with a backward sweep reaches \PDSBbest\ with \PDSBsamples\ transitions. Across all methods, portfolio shares are learned much less reliably than consumption, because the value function is flat in the stock share near its optimum. We also quantify the welfare cost of popular rules of thumb. The frictionless human-capital rule, truncated to satisfy the constraints, loses \HCloss\ of consumption for a young worker with no financial wealth. Almost all of this loss comes from its consumption rule, not from its portfolio rule.
+\end{abstract}
+
+\noindent\textbf{Keywords:} stochastic optimal control; Merton problem; labor income; human capital; Q-learning; approximate dynamic programming; life-cycle portfolio choice.
+
+\noindent\textbf{JEL:} C61, C63, D15, G11.\quad \textbf{MSC 2020:} 91G10, 93E20, 68T05, 90C39.
+
+%=====================================================================
+\section{Introduction}
+%=====================================================================
+
+The consumption--investment problem of \citet{Merton1969,Merton1971} is the canonical stochastic control problem of mathematical finance. With constant investment opportunities and constant relative risk aversion (CRRA) utility, the Hamilton--Jacobi--Bellman (HJB) equation has a closed-form solution: invest a constant fraction of wealth in the risky asset and consume a deterministic, time-varying fraction of wealth. This has made the Merton problem a popular test bed for reinforcement learning (RL) in finance \citep{Weissensteiner2009,RaoJelvis2022,WangZhou2020,DaiDongJia2023}. Because it has a closed form, however, it cannot show whether a learning algorithm is useful where closed forms fail.
+
+Labor income is the most important such failure for households. Future earnings are a large, non-tradable asset (human capital). When income is deterministic, or perfectly spanned by traded assets, human capital can be capitalized at the risk-free rate and the Merton solution applies to total wealth \citep{BodieMertonSamuelson1992}. When income risk is idiosyncratic (\emph{unspanned}) and the investor cannot borrow against future income, markets are incomplete and the optimal policy must be computed numerically \citep{Koo1998,DuffieFlemingSonerZariphopoulou1997,Viceira2001,CoccoGomesMaenhout2005,BensoussanPark2025}. Its qualitative features are well documented: young workers with little financial wealth hold mostly or entirely equities, and the equity share falls with age and with the wealth-to-income ratio \citep{CoccoGomesMaenhout2005,Gomes2020}.
+
+This paper uses the labor-income problem as a benchmark for sample-based learning. It sits between the Merton problem and realistic household problems in a useful way. It has no closed form, but it has an exact scale reduction to one state variable, so a high-accuracy numerical reference policy can be computed and every learned policy can be scored against it with negligible numerical error.
+
+\paragraph{Contributions.}
+\begin{enumerate}
+\item We set out the continuous-time problem with unspanned geometric income, derive its one-dimensional reduced HJB equation, and record the two closed-form special cases used for validation: the Merton case (no income), and the human-capital case (deterministic income, no constraints). \Cref{sec:model}.
+\item We compute a DP reference for the discrete-time version with borrowing and short-sale constraints, using a post-decision decomposition, Gauss--Hermite quadrature and certainty-equivalent interpolation. We check it for grid convergence, against Monte Carlo, against the Merton solution as $\Delta t\to0$, and against the human-capital rule where the constraints are slack. \Cref{sec:dp}.
+\item We state tabular Q-learning for this problem correctly, including the income-growth adjustment $G^{1-\gamma}$ in the normalized target. We also introduce a post-decision-state variant that uses the known utility function and learns only the expectation over market and income shocks. \Cref{sec:rl}.
+\item We report welfare losses, learning curves, learned policies and a sensitivity analysis, together with the welfare cost of common rules of thumb. \Cref{sec:results}. All code is publicly available (\cref{app:code}).
+\end{enumerate}
+
+\paragraph{Related literature.}
+RL for dynamic portfolio choice goes back at least to \citet{CasqueiroRodrigues2006} and \citet{Weissensteiner2009}. The latter applies Q-learning to a finite-horizon consumption--investment problem. The textbook of \citet{RaoJelvis2022} presents the Merton problem as an RL case study. In continuous time, \citet{WangZariphopoulouZhou2020} introduce an exploratory, entropy-regularized formulation, \citet{WangZhou2020} apply it to mean--variance portfolio selection, and \citet{JiaZhou2023} develop continuous-time $q$-learning. \citet{DaiDongJia2023} study learning Merton strategies in an incomplete market with stochastic volatility. Surveys include \citet{HamblyXuYang2023} and \citet{CharpentierEliseRemlinger2023}. On the household-finance side, we build on the incomplete-market labor-income literature cited above, and on the post-decision-state view of approximate dynamic programming \citep{Powell2011,BertsekasTsitsiklis1996}. Our aim is not a new algorithm class. We provide a reproducible, closed-form-anchored benchmark in which the cost of each modelling and learning choice can be measured in consumption-equivalent terms.
+
+%=====================================================================
+\section{The continuous-time problem}\label{sec:model}
+%=====================================================================
+
+\subsection{Market, income and preferences}
+Let $(\Omega,\mathcal F,(\mathcal F_t),P)$ carry two independent standard Brownian motions $Z$ and $Z^\perp$. There is a risk-free asset with rate $r$ and a stock with
+\begin{equation}\label{eq:stock}
+\frac{\dd S_t}{S_t}=\mu\,\dd t+\sigma\,\dd Z_t .
+\end{equation}
+The investor receives labor income at rate $Y_t$ until retirement at $T$:
+\begin{equation}\label{eq:income}
+\frac{\dd Y_t}{Y_t}=\mu_y\,\dd t+\sigma_y\left(\rho\,\dd Z_t+\sqrt{1-\rho^2}\,\dd Z^\perp_t\right),\qquad Y_0>0 .
+\end{equation}
+For $|\rho|<1$ and $\sigma_y>0$ the income shock is not spanned by the stock. Let $\pi_t$ be the dollar amount in the stock and $c_t\ge0$ the consumption rate. Financial wealth evolves as
+\begin{equation}\label{eq:wealth}
+\dd W_t=\big(rW_t+\pi_t(\mu-r)+Y_t-c_t\big)\dd t+\pi_t\sigma\,\dd Z_t .
+\end{equation}
+The investor maximizes
+\begin{equation}\label{eq:objective}
+J(t,w,y;\pi,c)=\E_{t,w,y}\left[\int_t^T e^{-\delta(s-t)}U(c_s)\,\dd s+e^{-\delta(T-t)}\varepsilon^{\gamma}U(W_T)\right],\qquad U(x)=\frac{x^{1-\gamma}}{1-\gamma},
+\end{equation}
+with $\gamma>0$, $\gamma\neq1$, and $\delta\ge0$. The terminal weight $\varepsilon^\gamma$ stands for the value of wealth carried into retirement (\cref{rem:eps}). Admissible policies are progressively measurable with $W_t\ge0$. In the discrete-time version we also impose $0\le\pi_t\le\theta_{\max}(W_t\text{ after consumption})$.
+
+\subsection{HJB equation and scale reduction}
+The value function $V(t,w,y)=\sup J$ formally satisfies
+\begin{multline}\label{eq:hjb3}
+V_t+\sup_{\pi,c\ge0}\Big\{U(c)+(rw+\pi(\mu-r)+y-c)V_w+\tfrac12\pi^2\sigma^2V_{ww}+\rho\sigma\sigma_y\pi yV_{wy}\Big\}\\
++\mu_y yV_y+\tfrac12\sigma_y^2y^2V_{yy}-\delta V=0,\qquad V(T,w,y)=\varepsilon^\gamma U(w).
+\end{multline}
+Scaling $(W,Y,\pi,c)$ by $k>0$ leaves \eqref{eq:income}--\eqref{eq:wealth} invariant and multiplies \eqref{eq:objective} by $k^{1-\gamma}$. Hence $V$ is homogeneous of degree $1-\gamma$.
+
+\begin{proposition}[One-dimensional reduction]\label{prop:reduction}
+Write $V(t,w,y)=y^{1-\gamma}v(t,z)$ with $z=w/y$, and use normalized controls $p=\pi/y$, $k=c/y$. Then $v$ satisfies
+\begin{multline}\label{eq:hjb1}
+v_t+\sup_{p,k\ge0}\Big\{u(k)-kv_z+p\big[(\mu-r-\gamma\rho\sigma\sigma_y)v_z-\rho\sigma\sigma_y z v_{zz}\big]+\tfrac12p^2\sigma^2v_{zz}\Big\}\\
++\big(1+(r-\mu_y+\gamma\sigma_y^2)z\big)v_z+\tfrac12\sigma_y^2z^2v_{zz}+\Big[(1-\gamma)\mu_y-\tfrac12\gamma(1-\gamma)\sigma_y^2-\delta\Big]v=0,
+\end{multline}
+with $v(T,z)=\varepsilon^\gamma u(z)$ and $u=U$. Where $v_{zz}<0$ the unconstrained maximizers are
+\begin{equation}\label{eq:foc}
+k^*=v_z^{-1/\gamma},\qquad p^*=-\frac{(\mu-r-\gamma\rho\sigma\sigma_y)\,v_z}{\sigma^2v_{zz}}+\frac{\rho\sigma_y}{\sigma}\,z .
+\end{equation}
+\end{proposition}
+The proof is a direct substitution (\cref{app:proofs}). The first term of $p^*$ is a myopic demand adjusted for income risk. The second term is a hedging demand, which vanishes when $\rho=0$. In the unspanned case with $W\ge0$, \eqref{eq:hjb1} is a state-constrained problem on $z\ge0$ with no closed form \citep{DuffieFlemingSonerZariphopoulou1997,Koo1998}. Two special cases are explicit.
+
+\begin{proposition}[No income: Merton]\label{prop:merton}
+Let $Y\equiv0$, $\thM=(\mu-r)/(\gamma\sigma^2)$ and
+\[
+\nu=\frac{1}{\gamma}\Big[\delta-(1-\gamma)\Big(r+\frac{(\mu-r)^2}{2\gamma\sigma^2}\Big)\Big],\qquad
+f(t)=\frac{1+(\nu\varepsilon-1)e^{-\nu(T-t)}}{\nu}\quad(f(t)=T-t+\varepsilon\text{ if }\nu=0).
+\]
+Then $V(t,w)=f(t)^\gamma U(w)$, $\pi^*_t=\thM W_t$, $c^*_t=W_t/f(t)$, and
+\begin{equation}\label{eq:EW}
+\E[W^*_t]=W_0\,\frac{f(t)}{f(0)}\,\exp\!\Big(\big(r+\tfrac{(\mu-r)^2}{\gamma\sigma^2}-\nu\big)t\Big).
+\end{equation}
+\end{proposition}
+
+\begin{proposition}[Deterministic income: human capital]\label{prop:hc}
+Let $\sigma_y=0$, and let the investor borrow against future income, so that $W_t+H_t\ge0$ where
+\[
+H_t=Y_t\,h(t),\qquad h(t)=\int_t^Te^{-(r-\mu_y)(s-t)}\dd s=\frac{1-e^{-(r-\mu_y)(T-t)}}{r-\mu_y}.
+\]
+Then $V(t,w,y)=f(t)^\gamma U(w+yh(t))$, $\pi^*_t=\thM(W_t+H_t)$ and $c^*_t=(W_t+H_t)/f(t)$, with $f$ as in \cref{prop:merton}.
+\end{proposition}
+
+\begin{remark}[Terminal weight]\label{rem:eps}
+We set $\varepsilon$ equal to the Merton annuity factor of a retirement phase of length $T_{\rm ret}$ without income and without bequest, $\varepsilon=(1-e^{-\nu T_{\rm ret}})/\nu$. Then $\varepsilon^\gamma U(W_T)$ is exactly the continuous-time value of optimally spending $W_T$ during retirement. The terminal condition therefore has an economic meaning instead of standing for ``$0<\varepsilon\ll1$''.
+\end{remark}
+
+%=====================================================================
+\section{Discrete-time problem and dynamic-programming reference}\label{sec:dp}
+%=====================================================================
+
+\subsection{Discretization}
+Decisions are made at $t_n=n\Delta t$, $n=0,\dots,N-1$, with $N=T/\Delta t$. At $t_n$ the investor has cash on hand $X_n=W_n+Y_n\Delta t$, consumes $C_n\Delta t=\kappa_nX_n$ with $\kappa_n\in(0,1)$, and invests a fraction $\theta_n\in[0,\theta_{\max}]$ of the savings $A_n=(1-\kappa_n)X_n$ in the stock:
+\begin{equation}\label{eq:discrete}
+W_{n+1}=A_n\big(R_f+\theta_n(R_{n+1}-R_f)\big),\qquad Y_{n+1}=Y_nG_{n+1},
+\end{equation}
+where $R_f=e^{r\Delta t}$, $\log R_{n+1}\sim\mathcal N((\mu-\tfrac12\sigma^2)\Delta t,\sigma^2\Delta t)$, $\log G_{n+1}\sim\mathcal N((\mu_y-\tfrac12\sigma_y^2)\Delta t,\sigma_y^2\Delta t)$, and the two shocks have correlation $\rho$. This is the exact law of \eqref{eq:stock}--\eqref{eq:income} over one period. The constraints $\kappa<1$ and $\theta\in[0,1]$ rule out borrowing and short sales, and they guarantee $W_{n+1}>0$. The objective is $\E\big[\sum_{n<N}\beta^nU(C_n)\Delta t+\beta^N\varepsilon^\gamma U(W_N)\big]$ with $\beta=e^{-\delta\Delta t}$.
+
+\subsection{Normalized Bellman equation}
+Homogeneity carries over: $V_n(w,y)=y^{1-\gamma}v_n(z)$ with $z=w/y$. With $x=z+\Delta t$, normalized savings $a=(1-\kappa)x$ and $R_p(\theta)=R_f+\theta(R-R_f)$,
+\begin{align}
+v_n(z)&=\max_{0\le a<x}\Big\{u\big((x-a)/\Delta t\big)\Delta t+\bar Q_n(a)\Big\},\qquad \bar Q_n(a)=\max_{\theta\in[0,\theta_{\max}]}Q_n(a,\theta),\label{eq:bellman}\\
+Q_n(a,\theta)&=\beta\,\E\Big[G^{1-\gamma}\,v_{n+1}\big(aR_p(\theta)/G\big)\Big],\qquad v_N(z)=\varepsilon^\gamma u(z).\label{eq:pds}
+\end{align}
+$Q_n$ is the value of the \emph{post-decision state} $(n,a)$ for a given stock share. The factor $G^{1-\gamma}$ comes from renormalizing by next period's income. With $\gamma>1$ it acts as a state-dependent discount: bad income draws raise the weight on continuation utility. Any learner that works with the normalized state must include this factor.
+
+\subsection{Numerical scheme}
+We solve \eqref{eq:bellman}--\eqref{eq:pds} backward on a grid $z\in[0,100]$ with 301 points, quadratically spaced. At each stage:
+\begin{enumerate}
+\item We evaluate $Q_n(a,\theta)$ on 801 savings nodes and 101 values of $\theta$ with a $9\times9$ Gauss--Hermite rule in $(\log R,\log G)$, and maximize over $\theta$.
+\item We maximize over $a$ in \eqref{eq:bellman} by grid search followed by local refinement.
+\end{enumerate}
+Value functions are interpolated through the certainty-equivalent transform
+\[\mathrm{CE}(v)=\big((1-\gamma)v\big)^{1/(1-\gamma)}.\] This transform is nearly linear in $z$ for CRRA problems, which keeps linear interpolation accurate near $z=0$ and allows linear extrapolation above the grid. Above the grid we never extrapolate with a negative slope.
+
+\subsection{Welfare metric}
+For any Markov policy $\varphi$ we compute its value $v^\varphi_0$ on the same grid and quadrature, by policy evaluation. Because both flow and terminal utility are homogeneous of degree $1-\gamma$ in the consumption scale, the consumption-equivalent loss
+\begin{equation}\label{eq:ce}
+\ell(\varphi;z_0)=1-\Big(v^\varphi_0(z_0)/v_0(z_0)\Big)^{1/(1-\gamma)}
+\end{equation}
+is the fraction of consumption, and of retirement wealth, in every date and state that the investor would give up to switch from $\varphi$ to the optimal policy. We report $\ell$ for a new worker with no financial wealth ($z_0=0$) and, where useful, with five years of income saved ($z_0=5$).
+
+%=====================================================================
+\section{Learning algorithms}\label{sec:rl}
+%=====================================================================
+
+All learners interact with a simulator of \eqref{eq:discrete}: given $(n,z)$ and an action, it returns the sampled pair $(R,G)$. Learners never see the distribution of $(R,G)$. Four learners use a \emph{generative model}, meaning they may start a transition from any state. One is \emph{episodic} and only sees life cycles that start at $z_0=0$. The post-decision learners also use the known utility function $u$ to carry out the consumption step analytically. This is natural, since the investor knows her own preferences, and it is the only structural knowledge they use.
+
+\subsection{Tabular Q-learning on the normalized state}
+The state $(n,z)$ is aggregated into 26 bins in $z$ (edges at $0,0.25,0.5,\dots,85,110$). The action set is a grid of 20 consumption fractions $\kappa\in[0.02,0.97]$ times 11 stock shares $\theta\in\{0,0.1,\dots,1\}$. For a sampled transition $(n,z,\kappa,\theta)\to(z',G)$ the target is
+\begin{equation}\label{eq:qtarget}
+y=u(\kappa x/\Delta t)\Delta t+\beta G^{1-\gamma}\times
+\begin{cases}\max_{a'}Q_{n+1}(b(z'),a') & n<N-1,\\ \varepsilon^\gamma u(z') & n=N-1,\end{cases}
+\end{equation}
+where $b(\cdot)$ is the bin index. The update is
+\begin{equation}\label{eq:qupdate}
+Q_n(b,a)\leftarrow Q_n(b,a)+\lambda_k\big(y-Q_n(b,a)\big),\qquad \lambda_k=(k+1)^{-\omega},\ \omega\in(\tfrac12,1],
+\end{equation}
+where $k$ counts past visits to the pair $(n,b,a)$. The step sizes satisfy $\sum_k\lambda_k=\infty$ and $\sum_k\lambda_k^2<\infty$. Under these conditions, and with every state--action pair visited infinitely often, Q-learning converges with probability one \citep{WatkinsDayan1992,Tsitsiklis1994,JaakkolaJordanSingh1994}. With state aggregation, the limit solves an aggregated problem \citep{SinghJaakkolaJordan1995,TsitsiklisVanRoy1996}. We use $\omega=0.7$, following the rate analysis of \citet{EvenDarMansour2003}. Three schedules are compared: \textbf{QL-U}, with stages, bins and actions sampled uniformly; \textbf{QL-E}, with episodes from $z_0=0$ under an $\epsilon$-greedy policy ($\epsilon=0.1$), as in \citet{Weissensteiner2009}; and \textbf{QL-B}, a backward sweep that learns stage $N-1$ first and then $N-2$, and so on. In QL-B each target is fixed once the next stage is done, so we use sample-mean steps ($\omega=1$).
+
+\subsection{Post-decision-state Q-learning}
+\Cref{eq:bellman} separates the problem into two parts. The consumption step is deterministic given $\bar Q_n$ and the known $u$. Only the portfolio step \eqref{eq:pds} involves an expectation. The \textbf{PDS} learner therefore estimates $Q_n(a_j,\theta_i)$ on 41 savings nodes $a_j\in[0.02,110]$ and 21 stock shares, from sampled targets
+\begin{equation}\label{eq:pdstarget}
+y=\beta G^{1-\gamma}\,\hat v_{n+1}\big(a_jR_p(\theta_i)/G\big),\qquad
+\hat v_{m}(z)=\max_{a<z+\Delta t}\Big\{u\big((z+\Delta t-a)/\Delta t\big)\Delta t+\widehat{\bar Q}_m(a)\Big\},
+\end{equation}
+where $\widehat{\bar Q}_m$ interpolates the current estimates between nodes through the CE transform. We use the same step-size rule as above. \textbf{PDS-U} samples stages uniformly. \textbf{PDS-B} uses the backward sweep (\cref{alg:pds}). Relative to tabular Q-learning, the post-decision learner (i) learns $21\times41$ numbers per stage instead of $220\times26$, (ii) optimizes consumption over a fine grid of 1{,}201 candidate savings levels rather than a 20-point grid, and (iii) does not need to explore consumption. Powell~\citep{Powell2011} discusses post-decision states in approximate dynamic programming.
+
+\begin{algorithm}[t]
+\caption{PDS-B: post-decision Q-learning with a backward sweep}\label{alg:pds}
+\KwIn{simulator of $(R,G)$; utility $u$; nodes $\{a_j\}$, shares $\{\theta_i\}$; samples per stage $K$}
+\For{$n=N-1$ \KwTo $0$}{
+  \If{$n<N-1$}{tabulate $\hat v_{n+1}$ on a cash-on-hand grid from $\widehat{\bar Q}_{n+1}$ and $u$ via \eqref{eq:pdstarget}}
+  \For{$k=1$ \KwTo $K$}{
+    draw a node $j$ and a share $i$ uniformly; draw $(R,G)$ from the simulator\;
+    $z'\leftarrow a_jR_p(\theta_i)/G$;\quad $y\leftarrow\beta G^{1-\gamma}\big(\varepsilon^\gamma u(z')$ if $n=N-1$, else $\hat v_{n+1}(z')\big)$\;
+    $Q_n(a_j,\theta_i)\leftarrow Q_n(a_j,\theta_i)+\frac{1}{c_{ji}+1}\big(y-Q_n(a_j,\theta_i)\big)$;\quad $c_{ji}\leftarrow c_{ji}+1$\;
+  }
+}
+\KwOut{policy: $a^*(n,z)=\arg\max_a\{u((z+\Delta t-a)/\Delta t)\Delta t+\widehat{\bar Q}_n(a)\}$, $\theta^*(n,z)=\arg\max_i\widehat Q_n(a^*,\theta_i)$}
+\end{algorithm}
+
+%=====================================================================
+\section{Numerical results}\label{sec:results}
+%=====================================================================
+
+\begin{table}[t]\centering\small
+\caption{Baseline parameters (annual units).}\label{tab:params}
+\begin{tabular}{lcl@{\qquad}lcl}\toprule
+risk-free rate & $r$ & 0.02 & income growth & $\mu_y$ & 0.01\\
+expected stock return & $\mu$ & 0.06 & income volatility & $\sigma_y$ & 0.10\\
+stock volatility & $\sigma$ & 0.18 & correlation & $\rho$ & 0\\
+risk aversion & $\gamma$ & 3 & working years (age 25--65) & $T$ & 40\\
+time preference & $\delta$ & 0.02 & retirement years & $T_{\rm ret}$ & 20\\
+decision interval & $\Delta t$ & 1 & terminal weight (\cref{rem:eps}) & $\varepsilon$ & \EPS\\
+\bottomrule\end{tabular}
+\end{table}
+
+\Cref{tab:params} lists the calibration. It follows common life-cycle choices \citep{CoccoGomesMaenhout2005}: a 4\% equity premium, 18\% volatility, and permanent income shocks of 10\% per year. The Merton share is $\thM=\THM$.
+
+\subsection{Sanity check: the Merton problem}
+Without income, the problem depends on wealth only through scale, so every stage has a single normalized state. \Cref{tab:merton} shows that the discrete DP converges to \cref{prop:merton} as $\Delta t\to0$. \Cref{fig:merton} compares the annual policy with tabular Q-learning (one normalized state per stage, $45\times25$ actions, exploring starts, $2.5\times10^7$ transitions per seed). Q-learning gets the consumption schedule broadly right. Its stock share, however, is noisy and biased upward (\MQtheta\ across stages and seeds, against $\thM=\THM$). The welfare loss is \MQloss. Holding Q-learning's consumption schedule fixed and switching to the optimal stock share cuts the loss to \MQlossC. So most of the loss comes from the portfolio, not from consumption. This matches the flatness of the objective in $\theta$. The expected utility depends on $\theta$ only through $\E[R_p(\theta)^{1-\gamma}]$, which is quadratic near its minimum with small curvature, so noisy estimates plus the $\max$ operator push the chosen $\theta$ toward high-variance actions. This is the familiar maximization bias of Q-learning \citep{vanHasselt2010}.
+
+\input{results/tab_merton.tex}
+
+\begin{figure}[t]\centering
+\includegraphics[width=\linewidth]{figs/fig_merton.pdf}
+\caption{Merton problem without income ($T=20$, $\Delta t=1$). Left: stock share. Right: fraction of wealth consumed each year. Discrete DP (solid), continuous-time rate $\times\Delta t$ (dashed), tabular Q-learning (markers; three seeds).}\label{fig:merton}
+\end{figure}
+
+\subsection{Validation of the labor-income DP}
+\Cref{tab:grid} reports $v_0$ under grid and quadrature refinement, together with a Monte Carlo estimate of the value of the DP policy from \MCpaths\ simulated life cycles. The Monte Carlo estimate uses no interpolation. All grid and quadrature variants agree to within \GRIDtol\ in relative terms, and the Monte Carlo estimate lies \MCse\ standard errors from the DP value. \Cref{fig:hclimit} sets income volatility close to zero ($\sigma_y=10^{-3}$) and compares the DP policy with the human-capital rule of \cref{prop:hc}. At high wealth-to-income ratios, where the borrowing constraint does not bind and the implied share is below one, the DP policy closely matches the closed form. The small remaining gap reflects discrete time and the chance that the constraint binds later in life. At low ratios the closed form asks for leverage and for consuming almost all cash on hand. The constrained DP instead caps the equity share at 100\% and saves part of current income.
+
+\input{results/tab_grid.tex}
+
+\begin{figure}[t]\centering
+\includegraphics[width=\linewidth]{figs/fig_hclimit.pdf}
+\caption{Near-deterministic income ($\sigma_y=10^{-3}$): DP policy versus the human-capital closed form (\cref{prop:hc}) at ages 25, 45 and 60. Left: stock share of savings (the unconstrained closed-form share is dotted). Right: consumption relative to income.}\label{fig:hclimit}
+\end{figure}
+
+\subsection{Optimal life-cycle policies with unspanned income}
+\Cref{fig:policy} shows the baseline optimal policies. Stock holdings are at the 100\% cap when the wealth-to-income ratio is low, and they fall as wealth accumulates relative to income and as retirement approaches. Consumption rises with $z$ and, at a given $z$, falls with age, because the remaining human capital that supports consumption shrinks. \Cref{fig:profile} shows the implied life-cycle profiles from \PROFpaths\ simulated workers. The mean equity share falls from \THtwentyfive\ at 25 to \THsixtyfour\ at 64. At retirement the median worker holds \ZNmed\ years of income. These patterns agree with the incomplete-markets literature \citep{CoccoGomesMaenhout2005,Gomes2020}: labor income behaves like a large implicit bond holding, so the optimal share of financial wealth in equities is well above $\thM$.
+
+\begin{figure}[t]\centering
+\includegraphics[width=\linewidth]{figs/fig_policy.pdf}
+\caption{Optimal policy with unspanned income (baseline). Left: stock share of savings, $\theta^*(n,z)$. Right: consumption relative to income, $c^*/Y$. Curves are ages 25, 35, 45, 55 and 64.}\label{fig:policy}
+\end{figure}
+
+\begin{figure}[t]\centering
+\includegraphics[width=\linewidth]{figs/fig_profile.pdf}
+\caption{Simulated life-cycle profiles under the optimal policy (\PROFpaths\ paths from $z_0=0$). Mean (line) and 10--90\% band. Left: equity share. Middle: financial wealth relative to income. Right: consumption relative to income.}\label{fig:profile}
+\end{figure}
+
+\paragraph{Rules of thumb.} \Cref{tab:heur} reports the welfare loss of simple rules. The \emph{human-capital rule} applies \cref{prop:hc} with expected income growth and truncates the result to the constraints. It is the natural frictionless benchmark, yet it loses \HCloss\ at $z_0=0$. Almost all of this loss comes from its consumption rule, which capitalizes future income the worker cannot borrow against, so young workers consume too much and save too little. Combining optimal consumption with the truncated human-capital \emph{portfolio} rule loses only \HCPloss. Combining optimal consumption with a constant Merton share costs \THMloss, and with the ``$100-\text{age}$'' rule \AGEloss. Holding 100\% equities throughout costs only \ONEloss. Getting the portfolio broadly right thus matters much less than getting saving right. The pure Merton share, which ignores labor income, is clearly too conservative.
+
+\input{results/tab_heur.tex}
+
+\subsection{Learning the policy}
+\Cref{fig:learning} plots the welfare loss $\ell(\cdot;0)$ of each learner's greedy policy against the number of simulated transitions, with three seeds per method. \Cref{tab:rl} summarizes the largest budgets. As reference levels we also report the loss of the DP policy projected onto each representation: \TABfloor\ on the tabular bins and action grid, and \PDSfloor\ on the post-decision nodes. These are reference points, not strict lower bounds, because a learner can in principle find a better policy within its own representation than the projected DP policy.
+
+\input{results/tab_rl.tex}
+
+\begin{figure}[t]\centering
+\includegraphics[width=0.85\linewidth]{figs/fig_learning.pdf}
+\caption{Welfare loss (consumption equivalent, $z_0=0$) of the greedy policy against the number of simulated transitions. Lines: mean over three seeds; small markers: individual seeds. Horizontal lines: loss of the DP policy projected onto the tabular representation (dashed) and onto the post-decision representation (dotted).}\label{fig:learning}
+\end{figure}
+
+Four findings stand out.
+\begin{enumerate}
+\item Vanilla tabular Q-learning (QL-U) is slow. After \QLUsamples\ transitions its loss is still \QLUbest.
+\item The episodic $\epsilon$-greedy scheme of earlier work (QL-E) does worst. Its greedy policy is very poor until about $10^7$ transitions and stalls near \QLEbest. Life cycles that start at $z_0=0$ visit a narrow band of states, and $\epsilon$-greedy exploration leaves most state--action pairs rarely updated. Bootstrapped targets from those poorly estimated pairs then feed back into the states that are visited. Off the visited band the policy is worse still: its loss for a worker starting at $z_0=5$ is about 65\%.
+\item The backward sweep is the most important single ingredient for tabular learning. QL-B reaches \QLBbest. In a finite-horizon problem, sampling all ages at once bootstraps from continuation estimates that are still wrong.
+\item Using the post-decision structure helps most. PDS-B reaches \PDSBbest\ with \PDSBsamples\ transitions and has the lowest loss of all methods at every budget where it was run, with little variation across seeds. Its remaining error is mostly statistical, since the representation itself costs only \PDSfloor. Without the backward sweep (PDS-U), the post-decision learner ends at \PDSUbest, so both ingredients matter.
+\end{enumerate}
+\Cref{fig:learned} compares the PDS-B policy with the DP policy. Consumption is learned almost exactly. The stock share is noisier but has the right shape. As in the Merton case, the flat objective in $\theta$ makes portfolio errors cheap in welfare terms, which is also why they are hard to remove by sampling.
+
+\begin{figure}[t]\centering
+\includegraphics[width=\linewidth]{figs/fig_learned.pdf}
+\caption{PDS-B policy (\PDSBsamples\ transitions) against the DP reference at ages 25, 45 and 64.}\label{fig:learned}
+\end{figure}
+
+\subsection{Sensitivity to income risk and correlation}
+\Cref{tab:sens} varies income volatility and the stock--income correlation. Higher income risk makes human capital less bond-like. It lowers the mid-life equity share (at age 45, from about 100\% at $\sigma_y=0.05$ to 76\% at $\sigma_y=0.20$) and raises precautionary saving: median wealth at retirement rises from about 14 to 27 years of income. Positive correlation lowers the equity share further (48\% at age 45 when $\rho=0.3$ and $\sigma_y=0.20$), consistent with the hedging term in \eqref{eq:foc}. Young workers with little wealth hold 100\% equities in every configuration. The human-capital rule ignores income risk, and its welfare loss grows from about 3\% to 46\% as $\sigma_y$ rises. PDS-B, with a fixed budget of $4.2\times10^7$ transitions and one seed, stays between 0.8\% and 2.5\%. Its loss grows with $\sigma_y$, presumably because the sampled targets become noisier.
+
+\input{results/tab_sens.tex}
+
+%=====================================================================
+\section{Discussion and limitations}\label{sec:discussion}
+%=====================================================================
+
+\paragraph{What the benchmark shows.} For this problem, whether model-free learning works depends much less on the choice of RL algorithm than on three structural choices: working with the normalized state (together with its $G^{1-\gamma}$ correction), sampling stages backward in a finite-horizon problem, and treating the known utility function analytically through post-decision states. Each of these is standard in numerical dynamic programming. Taken together, they turn a learner that is still about 10\% from optimal after $\sim10^9$ samples into one that is within 1\% after $\sim10^8$.
+
+\paragraph{Limitations.}
+\begin{enumerate}
+\item All learners use a simulator, and four of them use a generative model. With real data only, one trajectory is available and exploring starts are impossible.
+\item The learners are tabular or grid-based. They scale to one or two state variables, not to the rich state spaces (health, housing, stochastic volatility) where RL would be indispensable.
+\item We use CRRA preferences and a lognormal income process without transitory shocks or unemployment risk. These choices secure the exact scale reduction.
+\item The continuous-time results serve only as validation. Continuous-time $q$-learning \citep{JiaZhou2023} applied to \eqref{eq:hjb1} is a natural next step.
+\end{enumerate}
+
+\paragraph{Extensions.} Natural next steps include:
+\begin{itemize}
+\item a flexible retirement date, which turns the problem into a combined control and optimal-stopping problem;
+\item recursive (Epstein--Zin) preferences;
+\item neural function approximation with this DP solution as ground truth;
+\item estimation of the income process from panel data.
+\end{itemize}
+
+%=====================================================================
+\section{Conclusion}
+%=====================================================================
+We have presented a closed-form-anchored benchmark for learning consumption and investment rules when labor income cannot be hedged. The scale reduction makes it possible to compute a high-accuracy numerical reference policy, and so to score any learned policy in consumption-equivalent terms. Vanilla tabular Q-learning recovers the qualitative shape of the optimal policy but needs a very large number of samples. Exploiting the problem's structure closes most of the gap. Throughout, portfolio shares are learned less precisely than consumption, and portfolio errors are cheaper in welfare terms.
+
+\paragraph{Acknowledgements.} The author thanks Professor Alain Bensoussan and Professor Viswanath Ramakrishna for their guidance on the earlier project from which this paper grew. Any errors are the author's own.
+
+\appendix
+%=====================================================================
+\section{Proofs}\label{app:proofs}
+%=====================================================================
+
+\paragraph{Proof of \cref{prop:reduction}.} With $V=y^{1-\gamma}v(t,z)$ and $z=w/y$:
+\begin{gather*}
+V_w=y^{-\gamma}v_z,\quad V_{ww}=y^{-\gamma-1}v_{zz},\quad V_y=y^{-\gamma}\big[(1-\gamma)v-zv_z\big],\\
+V_{yy}=y^{-\gamma-1}\big[z^2v_{zz}+2\gamma zv_z-\gamma(1-\gamma)v\big],\quad V_{wy}=-y^{-\gamma-1}\big[\gamma v_z+zv_{zz}\big].
+\end{gather*}
+Substitute these into \eqref{eq:hjb3} with $\pi=py$ and $c=ky$, use $U(ky)=y^{1-\gamma}u(k)$, and divide by $y^{1-\gamma}$. Collecting terms gives \eqref{eq:hjb1}. The first-order conditions in $k$ and $p$ give \eqref{eq:foc}. The terminal condition follows from $U(w)=y^{1-\gamma}u(z)$. \hfill$\square$
+
+\paragraph{Proof of \cref{prop:merton}.} Try $V=f(t)^\gamma U(w)$ in \eqref{eq:hjb3} with $y=0$. The maximizers are $c=V_w^{-1/\gamma}=w/f$ and $\pi=-(\mu-r)V_w/(\sigma^2V_{ww})=\thM w$. Substituting and dividing by $f^{\gamma-1}w^{1-\gamma}/(1-\gamma)$ gives the linear ODE $f'=\nu f-1$ with $f(T)=\varepsilon$, whose solution is stated. Under the optimal policy, $\dd W/W=(r+\thM(\mu-r)-1/f(t))\dd t+\thM\sigma\dd Z$, so $\E W_t=W_0\exp\big((r+\thM(\mu-r))t-\int_0^t f^{-1}\big)$. Since $f'/f=\nu-1/f$, we have $\int_0^t f(s)^{-1}\dd s=\nu t-\log(f(t)/f(0))$, which gives \eqref{eq:EW}. \hfill$\square$
+
+\paragraph{Proof of \cref{prop:hc}.} With deterministic income, $H_t=\int_t^TY_se^{-r(s-t)}\dd s$ satisfies $\dd H_t=(rH_t-Y_t)\dd t$ and $H_T=0$. Total wealth $\tilde W=W+H$ then evolves as $\dd\tilde W=(r\tilde W+\pi(\mu-r)-c)\dd t+\pi\sigma\dd Z$, which is the Merton dynamics without income. The admissibility condition $\tilde W\ge0$ is the Merton condition, and the terminal payoff is $\varepsilon^\gamma U(\tilde W_T)$. \Cref{prop:merton} applied to $\tilde W$ gives the result, with $h(t)=H_t/Y_t$ computed from $Y_s=Y_te^{\mu_y(s-t)}$. \hfill$\square$
+
+%=====================================================================
+\section{Implementation and reproducibility}\label{app:code}
+%=====================================================================
+Everything is implemented in Python/NumPy. The module \texttt{lcrl.py} contains the model, the DP solver and the learners. The driver \texttt{run\_\allowbreak experiments.py} and the plotting script \texttt{make\_figs.py} reproduce every number, table and figure in this paper, with fixed random seeds. Runtimes on a two-core machine: the DP reference takes about 12 seconds per parameter set; PDS-B takes about a minute at its largest budget; the tabular learners take 2--8 minutes per seed (\cref{tab:rl}). The complete code, the result files and the \LaTeX\ source of this paper are publicly available at \url{https://github.com/Oyekancode/labor-income-rl}.
+
+\bibliographystyle{plainnat}
+\bibliography{refs}
+\end{document}

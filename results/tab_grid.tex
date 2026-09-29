@@ -1,0 +1,11 @@
+\begin{table}[t]\centering\small
+\caption{Convergence of the DP reference (baseline). $v_0(z)$ is the normalized value at age 25; last row: Monte Carlo value of the DP policy.}\label{tab:grid}
+\begin{tabular}{ccccc}\toprule
+$z$-grid points & quadrature & $v_0(0)$ & $v_0(5)$ & seconds\\\midrule
+151 & $7\times7$ & -24.0731 & -14.9358 & 10\\
+301 & $9\times9$ & -24.0707 & -14.9326 & 13\\
+601 & $9\times9$ & -24.0701 & -14.9321 & 13\\
+301 & $13\times13$ & -24.0707 & -14.9326 & 25\\
+\multicolumn{2}{c}{policy evaluation (301, $9\times9$)} & -24.0706 & & \\
+\multicolumn{2}{c}{Monte Carlo, 2{,}000{,}000 paths} & -24.070 (0.012) & & \\
+\bottomrule\end{tabular}\end{table}
