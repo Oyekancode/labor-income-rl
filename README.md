@@ -2,7 +2,7 @@
 
 Code, results and LaTeX source for the paper
 
-> Oluwadamilola Adeniyi Oyekan (The University of Texas at Dallas).
+> Oluwadamilola Adeniyi Oyekan (Houston Christian University).
 > *Q-Learning for Life-Cycle Consumption and Investment with Unspanned Labor Income: A Benchmark Against Dynamic Programming.* Working paper, September 2026.
 
 The paper benchmarks sample-based reinforcement learning against a high-accuracy numerical reference policy for a life-cycle consumption-investment problem. The investor receives labor income that cannot be hedged in the market and faces borrowing and short-sale constraints. CRRA scale invariance reduces the problem to one state variable, the wealth-to-income ratio. That reduction makes it possible to compute the reference policy by dynamic programming (DP) and to score every learned policy by its consumption-equivalent welfare loss.
